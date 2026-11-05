@@ -444,3 +444,196 @@ def test_ignorar_no_toca_el_plan_al_guardar(cliente):
     conn = db.connect()
     assert conn.execute("SELECT COUNT(*) c FROM habit_slots").fetchone()["c"] == antes
     conn.close()
+
+
+def test_sync_now_nunca_devuelve_una_pagina_de_error(cliente, monkeypatch):
+    """Un ciclo que falla tiene que volver al dashboard con el fallo en el log,
+    no dejarte mirando un Internal Server Error."""
+    def explota(**_):
+        raise RuntimeError("Google dijo que no")
+
+    monkeypatch.setattr(appmod, "cycle_job", explota)
+    r = cliente.post("/sync", data={}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"].endswith("#dashboard")
+
+    conn = db.connect()
+    registro = [x["action"] for x in conn.execute("SELECT action FROM oplog")]
+    conn.close()
+    assert "error_ciclo" in registro
+
+
+def test_desconectar_no_deja_trabajo_fantasma(cliente):
+    """Una cuenta desconectada conservaba su contabilidad, así que el plan
+    pedía borrar sus eventos en cada ciclo y el aplicador los saltaba en
+    silencio —la cuenta está apagada—. El trabajo pendiente no bajaba nunca."""
+    conn = db.connect()
+    cuentas = {a["label"]: a["id"] for a in db.accounts(conn)}
+    fuera, otra = cuentas["Galactic"], cuentas["Ruca"]
+    conn.execute(
+        "INSERT INTO mirrors (source_account_id, source_event_id, target_account_id, "
+        "target_event_id, payload_hash, updated_at) VALUES (?, 'e1', ?, 'x1', 'h', 'ahora')",
+        (otra, fuera))
+    conn.execute(
+        "INSERT INTO mirrors (source_account_id, source_event_id, target_account_id, "
+        "target_event_id, payload_hash, updated_at) VALUES (?, 'e2', ?, 'x2', 'h', 'ahora')",
+        (fuera, otra))
+    conn.execute(
+        "INSERT INTO habit_blocks (habit_id, day, account_id, event_id, payload_hash, "
+        "updated_at) VALUES (1, '2026-11-09', ?, 'b1', 'h', 'ahora')", (fuera,))
+    conn.commit()
+    conn.close()
+
+    cliente.post(f"/account/{fuera}/disconnect", follow_redirects=False)
+
+    conn = db.connect()
+    assert conn.execute("SELECT enabled FROM accounts WHERE id = ?",
+                        (fuera,)).fetchone()["enabled"] == 0
+    assert conn.execute("SELECT COUNT(*) c FROM mirrors WHERE source_account_id = ? "
+                        "OR target_account_id = ?", (fuera, fuera)).fetchone()["c"] == 0
+    assert conn.execute("SELECT COUNT(*) c FROM habit_blocks WHERE account_id = ?",
+                        (fuera,)).fetchone()["c"] == 0
+    assert conn.execute("SELECT COUNT(*) c FROM mirrors").fetchone()["c"] == 0, (
+        "los dos espejos de esta prueba tocaban a la cuenta, así que se van los dos"
+    )
+    conn.close()
+
+
+def test_desconectar_una_cuenta_sin_permiso_no_llama_a_google(cliente, monkeypatch):
+    """Se desconecta una cuenta justo cuando ya no responde. Si desconectar
+    necesitara hablar con Google, sería imposible quitarla."""
+    monkeypatch.setattr(appmod.google_cal, "service_for", lambda *a, **k: (_ for _ in ()).throw(
+        AssertionError("desconectar no puede salir a internet")))
+    conn = db.connect()
+    cuenta = db.accounts(conn)[0]["id"]
+    conn.close()
+    r = cliente.post(f"/account/{cuenta}/disconnect", follow_redirects=False)
+    assert r.status_code == 303
+
+
+# --- La tanda de UX ----------------------------------------------------------
+
+def test_el_placeholder_de_la_cuenta_nueva_pregunta(cliente):
+    assert "What’s the name of your account? (e.g. Work)" in cliente.get("/").text
+
+
+def test_la_pildora_del_modo_ofrece_el_otro_estado(cliente):
+    """Cerrada enseña dónde estás; abierta, a dónde vas. Si las dos dijeran lo
+    mismo, el desplegable no estaría enseñando nada."""
+    html = cliente.get("/").text
+    assert 'id="modoBtn"' in html and 'action="/settings/mode"' in html
+    assert "Live · syncing" in html and "Dry run" in html
+
+
+def test_el_modo_se_cambia_sin_tocar_las_reglas(cliente):
+    """La trampa de hacerlo con la ruta de General: reconstruye el diccionario
+    entero con lo que venga del formulario, así que un envío parcial habría
+    borrado los tags y la regla de eventos largos."""
+    cliente.post("/settings/general", data={
+        "skip_long": "on", "long_hours": "9",
+        "skip_tags": "[nosync], [privado]", "skip_keywords": "secreto"})
+
+    r = cliente.post("/settings/mode", data={"simulation": "on"}, follow_redirects=False)
+    assert r.headers["location"].endswith("#dashboard")
+
+    conn = db.connect()
+    ajustes = db.all_settings(conn)
+    conn.close()
+    assert ajustes["simulation"] is True
+    assert ajustes["rules"]["skip_tags"] == ["[nosync]", "[privado]"]
+    assert ajustes["rules"]["skip_keywords"] == ["secreto"]
+    assert ajustes["rules"]["long_hours"] == 9
+
+
+def test_renombrar_una_cuenta(cliente):
+    conn = db.connect()
+    cuenta = db.accounts(conn)[0]["id"]
+    conn.close()
+
+    r = cliente.post(f"/account/{cuenta}/rename", data={"label": "  Work  "},
+                     follow_redirects=False)
+    assert r.headers["location"].endswith("#accounts")
+
+    conn = db.connect()
+    assert db.account(conn, cuenta)["label"] == "Work", "se guarda sin espacios sobrantes"
+    conn.close()
+
+
+def test_un_nombre_vacio_no_borra_el_que_habia(cliente):
+    conn = db.connect()
+    cuenta = db.accounts(conn)[0]["id"]
+    antes = db.account(conn, cuenta)["label"]
+    conn.close()
+
+    cliente.post(f"/account/{cuenta}/rename", data={"label": "   "})
+
+    conn = db.connect()
+    assert db.account(conn, cuenta)["label"] == antes
+    conn.close()
+
+
+def test_renombrar_cambia_el_titulo_de_sus_espejos(cliente):
+    """No es solo una etiqueta: un espejo «Busy only» se titula «Busy (Ruca)»,
+    así que renombrar reescribe lo que leen los demás."""
+    from calsync import engine
+    conn = db.connect()
+    cuenta = db.account(conn, db.accounts(conn)[0]["id"])
+    evt = {"summary": "Comité", "event_id": "e1", "start_raw": "{}", "end_raw": "{}"}
+
+    cuerpo, _ = engine.mirror_payload(cuenta, evt, {"mode": "busy"}, "Busy")
+    assert f"Busy ({cuenta['label']})" in cuerpo["summary"]
+
+    conn.execute("UPDATE accounts SET label = 'Work' WHERE id = ?", (cuenta["id"],))
+    conn.commit()
+    otro, _ = engine.mirror_payload(db.account(conn, cuenta["id"]), evt,
+                                    {"mode": "busy"}, "Busy")
+    assert "Busy (Work)" in otro["summary"] and otro["summary"] != cuerpo["summary"], (
+        "renombrar cambia lo que leen los demás, no solo lo que lees tú"
+    )
+    conn.close()
+
+
+def test_la_tanda_de_ux_esta_en_la_pagina(cliente):
+    html = cliente.get("/").text
+    assert "punto-pest" in html, "el punto de la pestaña"
+    assert "data-cancelar-ajustes" in html, "Cancel junto a Save"
+    assert ".campo.sucio" in html, "el renglón teñido"
+    assert "data-renombrar" in html, "renombrar una cuenta"
+
+
+def test_apagar_exige_la_palabra_exacta(cliente, monkeypatch):
+    llamado = {"n": 0}
+    monkeypatch.setattr(appmod.threading, "Timer",
+                        lambda *a, **k: type("T", (), {"start": lambda s: llamado.__setitem__("n", llamado["n"] + 1)})())
+
+    cliente.post("/shutdown", data={"confirmacion": "apagalo"}, follow_redirects=False)
+    assert llamado["n"] == 0, "una palabra que no es la pedida no apaga nada"
+
+    r = cliente.post("/shutdown", data={"confirmacion": "apagar"}, follow_redirects=False)
+    assert r.headers["location"].endswith("#danger")
+    assert llamado["n"] == 1, "la palabra correcta sí, sin distinguir mayúsculas"
+
+
+def test_apagar_no_borra_nada(cliente, monkeypatch):
+    """Apagar y borrar viven en la misma tarjeta; conviene que no se parezcan
+    en nada más."""
+    monkeypatch.setattr(appmod.threading, "Timer",
+                        lambda *a, **k: type("T", (), {"start": lambda s: None})())
+    conn = db.connect()
+    antes = (conn.execute("SELECT COUNT(*) c FROM habits").fetchone()["c"],
+             conn.execute("SELECT COUNT(*) c FROM accounts").fetchone()["c"])
+    conn.close()
+
+    cliente.post("/shutdown", data={"confirmacion": "APAGAR"}, follow_redirects=False)
+
+    conn = db.connect()
+    assert (conn.execute("SELECT COUNT(*) c FROM habits").fetchone()["c"],
+            conn.execute("SELECT COUNT(*) c FROM accounts").fetchone()["c"]) == antes
+    assert db.all_settings(conn)["simulation"] is True, (
+        "ni se toca el modo: una instalación nueva nace en dry run y sigue ahí"
+    )
+    conn.close()
+
+
+def test_las_palabras_de_seguridad_siguen_en_espanol(cliente):
+    html = cliente.get("/").text
+    assert "APAGAR" in html and "BORRAR" in html

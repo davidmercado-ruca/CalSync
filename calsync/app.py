@@ -5,6 +5,8 @@ Un solo proceso: sirve la interfaz en 127.0.0.1:8765 y corre el ciclo de
 sincronización cada pocos minutos en un hilo de fondo.
 """
 
+import os
+import subprocess
 import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -211,11 +213,110 @@ def desconectar(account_id: int):
         acct = db.account(conn, account_id)
         conn.execute("UPDATE accounts SET enabled = 0 WHERE id = ?", (account_id,))
         conn.execute("DELETE FROM source_events WHERE account_id = ?", (account_id,))
+        # Y la contabilidad de lo que CalSync había escrito ALLÍ.
+        #
+        # Sin esto, el plan sigue pidiendo borrar esos eventos en cada ciclo, y
+        # como la cuenta está apagada el aplicador los salta en silencio: el
+        # trabajo pendiente nunca baja de cientos de operaciones y «Waiting to
+        # be applied» no vuelve a quedar vacío jamás.
+        #
+        # Lo que ya está escrito en ese calendario se queda ahí: desconectar no
+        # habla con Google, a propósito, porque a veces se desconecta una cuenta
+        # precisamente porque ya no responde. Si algún día la reconectas, la
+        # lectura completa los encontrará marcados y sin dueño, y el barrido de
+        # huérfanos que ya existe se encarga.
+        conn.execute("DELETE FROM mirrors WHERE source_account_id = ? OR target_account_id = ?",
+                     (account_id, account_id))
+        conn.execute("DELETE FROM habit_blocks WHERE account_id = ?", (account_id,))
         conn.commit()
         db.log(conn, "cuenta_desconectada", acct["email"] if acct else account_id, "warn")
     finally:
         conn.close()
     return volver("accounts")
+
+
+@app.post("/settings/mode")
+def ajustar_modo(simulation: str = Form("")):
+    """Solo el modo, desde la píldora de la cabecera.
+
+    Ruta propia y no la de General a propósito: aquella reconstruye el
+    diccionario de reglas entero con lo que venga del formulario, así que un
+    envío parcial desde aquí te borraría los tags, las palabras clave y la
+    regla de eventos largos sin decir nada.
+    """
+    conn = db.connect()
+    try:
+        db.set_setting(conn, "simulation", simulation == "on")
+        db.log(conn, "modo_cambiado", "dry run" if simulation == "on" else "live", "warn")
+    finally:
+        conn.close()
+    return volver("dashboard")
+
+
+@app.post("/account/{account_id}/rename")
+def renombrar_cuenta(account_id: int, label: str = Form("")):
+    """El nombre corto de una cuenta.
+
+    No es solo una etiqueta: un espejo «Busy only» se titula literalmente
+    «Busy (Ruca)», así que renombrar cambia el título de todos los que nacen de
+    esta cuenta. El plan lo nota por el hash y el siguiente ciclo los actualiza
+    en Google. El aviso está en la propia pantalla.
+    """
+    nombre = (label or "").strip()[:40]
+    conn = db.connect()
+    try:
+        if nombre:
+            anterior = db.account(conn, account_id)
+            conn.execute("UPDATE accounts SET label = ? WHERE id = ?", (nombre, account_id))
+            conn.commit()
+            db.log(conn, "cuenta_renombrada",
+                   f"{anterior['label'] if anterior else account_id} → {nombre}")
+    finally:
+        conn.close()
+    return volver("accounts")
+
+
+@app.post("/shutdown")
+def apagar(confirmacion: str = Form("")):
+    """Apaga CalSync desde la propia herramienta.
+
+    Lo mismo que la opción 2 del autostart.command. Se quita el servicio del
+    arranque y luego el proceso se va; no se borra ni un dato.
+
+    El orden importa: `launchctl bootout` mata este mismo proceso, así que si
+    se llamara aquí mismo la respuesta no llegaría nunca al navegador y verías
+    una página de error en lugar de una despedida. Por eso se responde primero
+    y el apagado ocurre un segundo después, desde otro hilo.
+    """
+    if confirmacion.strip().upper() != "APAGAR":
+        return volver("danger")
+
+    conn = db.connect()
+    try:
+        db.log(conn, "apagado", "turned off from the dashboard", "warn")
+    finally:
+        conn.close()
+    threading.Timer(1.0, _apagar_de_verdad).start()
+    return volver("danger")
+
+
+def _apagar_de_verdad():
+    """Quita el servicio del arranque y termina el proceso.
+
+    Si CalSync se arrancó a mano con start.command no hay servicio que quitar:
+    `launchctl` falla, se ignora, y el proceso se va igual, que es lo que pediste.
+    """
+    plist = Path.home() / "Library/LaunchAgents/com.calsync.agent.plist"
+    try:
+        subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/com.calsync.agent"],
+                       capture_output=True, timeout=10)
+    except Exception:  # noqa: BLE001 — apagar nunca puede quedarse colgado
+        pass
+    try:
+        plist.unlink()
+    except OSError:
+        pass
+    os._exit(0)
 
 
 @app.post("/settings/general")
@@ -483,7 +584,17 @@ def nuevo_habito(nombre: str = Form("")):
 
 @app.post("/sync")
 def sincronizar(full: str = Form("")):
-    cycle_job(force_full=(full == "on"))
+    try:
+        cycle_job(force_full=(full == "on"))
+    except Exception as e:  # noqa: BLE001
+        # Pulsar «Sync now» no puede devolverte una página de error del
+        # servidor: no dice nada y deja la sensación de que se rompió todo.
+        # El fallo va al log y vuelves al dashboard, que es donde se ve.
+        conn = db.connect()
+        try:
+            db.log(conn, "error_ciclo", str(e)[:500], "error")
+        finally:
+            conn.close()
     return volver("dashboard")
 
 

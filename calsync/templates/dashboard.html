@@ -48,6 +48,19 @@ a{color:inherit}
   color:var(--vivo);font-size:11px;font-weight:650;letter-spacing:.07em;
   text-transform:uppercase;padding:5px 11px;border-radius:999px;white-space:nowrap}
 .pill.dormido{background:var(--sucio-fondo);color:var(--sucio)}
+/* El modo, como desplegable de píldoras.
+   No es un <select>: el desplegable nativo dibuja su propia lista con texto
+   del sistema, y ahí se pierde justo lo que hay que enseñar —el color del
+   estado al que vas—. Que haya que abrir y elegir son dos gestos, que es lo
+   que protege de cambiar de modo con un clic despistado. */
+.modo{position:relative;display:inline-flex}
+button.pill{border:1px solid transparent;cursor:pointer;font-family:inherit}
+button.pill:hover{border-color:currentColor}
+button.pill:focus-visible{outline:2px solid var(--tinta);outline-offset:2px}
+.modo .flecha{font-size:8px;opacity:.7;margin-left:1px}
+.modo-menu{position:absolute;top:calc(100% + 6px);right:0;z-index:20;
+  display:flex;flex-direction:column;gap:5px}
+.modo-menu .pill{box-shadow:0 6px 18px rgba(0,0,0,.14)}
 .punto{width:6px;height:6px;border-radius:50%;background:currentColor}
 
 .shell{display:grid;grid-template-columns:208px minmax(0,1fr);gap:26px;align-items:start}
@@ -166,6 +179,7 @@ details.plegable .adentro{padding-top:11px;font-size:12.5px;color:var(--tinta-2)
    todo el archivo. */
 [hidden]{display:none!important}
 .confirmar{display:inline-flex;gap:7px}
+.pie-ajustes{display:flex;gap:9px;align-items:center;flex-wrap:wrap;margin-top:4px}
 .cal-marco{background:var(--tarjeta);border:1px solid var(--linea);border-radius:11px;overflow:hidden}
 .cal-scroll{overflow:auto}
 .cal{min-width:660px;position:relative}
@@ -206,6 +220,14 @@ details.plegable .adentro{padding-top:11px;font-size:12.5px;color:var(--tinta-2)
 .bloq:last-child{border-bottom:0}
 .bloq.apagado .nom,.bloq.apagado .bloq-datos{opacity:.5}
 .bloq.sucio{background:var(--sucio-fondo)}
+/* Solo el renglón que tocaste, nunca la tarjeta entera: teñir el módulo
+   convierte un cambio pequeño en un sobresalto y deja de señalar nada. */
+.campo.sucio{background:var(--sucio-fondo)}
+/* El punto de la pestaña sobrevive al cambio de sección porque las pestañas
+   solo muestran y esconden el mismo HTML: lo escrito sigue ahí, y esto es lo
+   que lo recuerda. */
+.punto-pest{width:7px;height:7px;border-radius:50%;background:var(--sucio-borde);
+  display:inline-block;flex:0 0 auto;margin-left:auto}
 .bloq-cab{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
 .swatch{width:11px;height:11px;border-radius:3px;flex:none;border:1px solid var(--linea)}
 .bloq-cab .nom{font-weight:600;font-size:14px}
@@ -279,6 +301,9 @@ input[type=checkbox]{width:15px;height:15px;accent-color:var(--sel)}
 .cuenta-fila .mail{font-size:12px;color:var(--tinta-3);overflow:hidden;text-overflow:ellipsis}
 .cuenta-fila .cuando{font-size:11.5px;color:var(--tinta-3);font-variant-numeric:tabular-nums}
 .cuenta-fila .mal{color:var(--rojo);font-size:11.5px}
+.cuenta-fila.sucio{background:var(--sucio-fondo)}
+.renombrando{display:flex;gap:7px;align-items:center;flex-wrap:wrap;margin:1px 0 2px}
+.renombrando input{width:170px}
 
 .btn{font:inherit;font-size:12.5px;padding:6px 13px;border-radius:7px;border:1px solid var(--linea);
   background:var(--tarjeta);color:var(--tinta);cursor:pointer}
@@ -333,11 +358,24 @@ table.pares tr:last-child td{border-bottom:0}
       <h1>CalSync</h1>
       <p>Local calendar sync · checks every {{ poll }} min</p>
     </div>
-    {% if settings.simulation %}
-      <span class="pill dormido"><span class="punto"></span> Dry run</span>
-    {% else %}
-      <span class="pill"><span class="punto"></span> Live · syncing</span>
-    {% endif %}
+    {# El mismo ajuste que en General, al alcance de la mano. Se queda también
+       allí porque aquí no cabe la explicación de qué significa cada modo. #}
+    <span class="modo" id="modo">
+      <button type="button" class="pill{{ ' dormido' if settings.simulation }}" id="modoBtn"
+              aria-haspopup="true" aria-expanded="false">
+        <span class="punto"></span>
+        <span>{{ 'Dry run' if settings.simulation else 'Live · syncing' }}</span>
+        <span class="flecha">▾</span>
+      </button>
+      <span class="modo-menu" id="modoMenu" hidden>
+        <form method="post" action="/settings/mode">
+          <input type="hidden" name="simulation" value="{{ '' if settings.simulation else 'on' }}">
+          <button class="pill{{ '' if settings.simulation else ' dormido' }}">
+            <span class="punto"></span>
+            {{ 'Live · syncing' if settings.simulation else 'Dry run' }}</button>
+        </form>
+      </span>
+    </span>
   </div>
 
   {% if not credentials_ok %}
@@ -713,19 +751,36 @@ table.pares tr:last-child td{border-bottom:0}
   </div>
   <div class="tarjeta">
     {% for a in accounts if a.enabled %}
-    <div class="cuenta-fila">
-      <div class="izq"><div class="nom">{{ a.label }}</div><div class="mail">{{ a.email }}</div></div>
+    <div class="cuenta-fila" data-fila-cuenta="{{ a.id }}">
+      <div class="izq">
+        <div class="nom">{{ a.label }}</div>
+        {# El formulario de renombrar viaja con la página y vive escondido: así
+           no hace falta otra vuelta al servidor para empezar a editar. #}
+        <form method="post" action="/account/{{ a.id }}/rename" class="renombrando" hidden>
+          <input type="text" name="label" value="{{ a.label }}" maxlength="40"
+                 aria-label="Account name" required>
+          <button class="btn fuerte">Save</button>
+          <button class="btn" type="button" data-cancelar-nombre="{{ a.id }}">Cancel</button>
+        </form>
+        <div class="mail">{{ a.email }}</div>
+      </div>
       {% if a.last_error %}<span class="mal">{{ a.last_error[:70] }}</span>
       {% else %}<span class="cuando">last read {{ a_local(a.last_sync, '%d/%m %H:%M') }}</span>{% endif %}
-      <form method="post" action="/account/{{ a.id }}/disconnect">
+      <button class="btn" type="button" data-renombrar="{{ a.id }}">Rename</button>
+      <form method="post" action="/account/{{ a.id }}/disconnect"
+            title="Stops syncing this account and forgets its events. Whatever CalSync already wrote in that calendar stays there.">
         <button class="btn">Disconnect</button></form>
     </div>
     {% endfor %}
     <form method="post" action="/connect" class="cuenta-fila">
-      <input type="text" name="label" placeholder="Short name (e.g. Work)" style="flex:1 1 220px">
+      <input type="text" name="label" placeholder="What’s the name of your account? (e.g. Work)"
+             style="flex:1 1 260px">
       <button class="btn fuerte">Connect account</button>
     </form>
   </div>
+  <p class="nota-pie" id="aviso-renombrar" hidden>Renaming an account rewrites the title of
+    every busy block it produces — “Busy (Ruca)” becomes “Busy (Work)” — so the next cycle
+    updates them all in your other calendars.</p>
   <p class="nota-pie">Connecting opens your browser. Google will warn that the app is not
     verified — that is expected. Continue via <b>"Advanced"</b>.</p>
 </section>
@@ -823,8 +878,13 @@ table.pares tr:last-child td{border-bottom:0}
       </div>
     </div>
 
-    <div style="display:flex;gap:10px;align-items:center;margin-top:4px">
+    <div class="pie-ajustes" data-pie="sharing">
       <button class="btn fuerte">Save sharing</button>
+      <button class="btn" type="button" data-cancelar-ajustes="sharing">Cancel</button>
+      <span class="confirmar" hidden>
+        <button class="btn peligro" type="button" data-descartar-ajustes="sharing">Discard changes</button>
+        <button class="btn" type="button" data-seguir-ajustes="sharing">Keep editing</button>
+      </span>
       <span class="sin-guardar" hidden>unsaved changes</span>
     </div>
   </form>
@@ -913,8 +973,13 @@ table.pares tr:last-child td{border-bottom:0}
       </div>
     </div>
 
-    <div style="display:flex;gap:10px;align-items:center;margin-top:4px">
+    <div class="pie-ajustes" data-pie="general">
       <button class="btn fuerte">Save general</button>
+      <button class="btn" type="button" data-cancelar-ajustes="general">Cancel</button>
+      <span class="confirmar" hidden>
+        <button class="btn peligro" type="button" data-descartar-ajustes="general">Discard changes</button>
+        <button class="btn" type="button" data-seguir-ajustes="general">Keep editing</button>
+      </span>
       <span class="sin-guardar" hidden>unsaved changes</span>
     </div>
   </form>
@@ -924,10 +989,24 @@ table.pares tr:last-child td{border-bottom:0}
 <section id="p-danger">
   <div class="enc">
     <div class="titulo-sec">Danger zone</div>
-<p class="sub-sec">This removes everything CalSync created, on all dates, in
-      {{ cal_frase }}. Your own meetings are never touched.</p>
+<p class="sub-sec">Turning CalSync off changes nothing in your calendars. Removing
+      everything it created does, on all dates, in {{ cal_frase }} — your own meetings are
+      never touched.</p>
   </div>
   <div class="tarjeta peligro-caja">
+    <div class="campo">
+      <div class="izq"><div class="et">Turn CalSync off</div>
+        <div class="ay">It stops running and no longer starts with your Mac. Nothing is
+          deleted: your blocks, your busy blocks and your settings stay exactly as they are.
+          To turn it back on, open <b>autostart.command</b> again. Type <b>APAGAR</b> to
+          confirm.</div></div>
+      <div class="der">
+        <form method="post" action="/shutdown" style="display:flex;gap:7px;align-items:center">
+          <input type="text" name="confirmacion" placeholder="APAGAR" size="10" required>
+          <button class="btn peligro">Turn off</button>
+        </form>
+      </div>
+    </div>
     <div class="campo">
       <div class="izq"><div class="et">Remove everything CalSync created</div>
         <div class="ay">Every busy block and every protected block. Dry run gets switched on
@@ -1020,6 +1099,94 @@ table.pares tr:last-child td{border-bottom:0}
     pideSemana(e.target.dataset.semana, e.target.checked);
   });
 
+  /* ---- el modo, en la cabecera ----
+     Abrir y elegir. El botón de dentro envía un formulario de verdad, así que
+     sin JavaScript el menú se ve siempre abierto y sigue funcionando. */
+  var modoBtn = document.getElementById("modoBtn");
+  var modoMenu = document.getElementById("modoMenu");
+  function abreModo(abrir){
+    modoMenu.hidden = !abrir;
+    modoBtn.setAttribute("aria-expanded", String(abrir));
+  }
+  if (modoBtn){
+    modoBtn.addEventListener("click", function(e){
+      e.stopPropagation();
+      abreModo(modoMenu.hidden);
+    });
+    document.addEventListener("click", function(){ abreModo(false); });
+    document.addEventListener("keydown", function(e){
+      if (e.key === "Escape") abreModo(false);
+    });
+  }
+
+  /* ---- renombrar una cuenta ----
+     El formulario ya vino con la página; esto solo lo enseña. */
+  document.addEventListener("click", function(e){
+    var abre = e.target.closest ? e.target.closest("[data-renombrar]") : null;
+    if (abre){
+      var fila = abre.closest(".cuenta-fila");
+      fila.querySelector(".nom").hidden = true;
+      fila.querySelector(".renombrando").hidden = false;
+      abre.hidden = true;
+      fila.querySelector(".renombrando input").focus();
+      document.getElementById("aviso-renombrar").hidden = false;
+      return;
+    }
+    var cierra = e.target.closest ? e.target.closest("[data-cancelar-nombre]") : null;
+    if (cierra){
+      var fila2 = cierra.closest(".cuenta-fila");
+      var campo = fila2.querySelector(".renombrando input");
+      campo.value = campo.defaultValue;
+      campo.classList.remove("editado");
+      fila2.querySelector(".renombrando").hidden = true;
+      fila2.querySelector(".nom").hidden = false;
+      fila2.querySelector("[data-renombrar]").hidden = false;
+      fila2.classList.remove("sucio");
+      if (!document.querySelector("#p-accounts .cuenta-fila.sucio")){
+        document.getElementById("aviso-renombrar").hidden = true;
+      }
+      limpiaPestanaSi(document.getElementById("p-accounts"));
+    }
+  });
+
+  /* ---- Cancel en las pantallas de ajustes ----
+     Mismo trato que en Blocks: si no hay nada escrito, cierra sin preguntar;
+     si lo hay, las dos salidas quedan a la vista y ninguna es la de en medio. */
+  function pie(seccion){ return document.querySelector('[data-pie="' + seccion + '"]'); }
+
+  function limpiaAjustes(seccion){
+    var caja = pie(seccion), form = caja.closest("form");
+    form.reset();
+    Array.prototype.forEach.call(form.querySelectorAll(".editado"), function(x){
+      x.classList.remove("editado");
+    });
+    Array.prototype.forEach.call(form.querySelectorAll(".campo.sucio"), function(x){
+      x.classList.remove("sucio");
+    });
+    caja.querySelector(".sin-guardar").hidden = true;
+    caja.querySelector(".confirmar").hidden = true;
+    caja.querySelector("[data-cancelar-ajustes]").hidden = false;
+    limpiaPestanaSi(form.closest("main>section"));
+  }
+
+  document.addEventListener("click", function(e){
+    var cancelar = e.target.closest ? e.target.closest("[data-cancelar-ajustes]") : null;
+    if (cancelar){
+      var caja = pie(cancelar.dataset.cancelarAjustes);
+      if (caja.querySelector(".sin-guardar").hidden){ limpiaAjustes(cancelar.dataset.cancelarAjustes); }
+      else { cancelar.hidden = true; caja.querySelector(".confirmar").hidden = false; }
+      return;
+    }
+    var tira = e.target.closest ? e.target.closest("[data-descartar-ajustes]") : null;
+    if (tira){ limpiaAjustes(tira.dataset.descartarAjustes); return; }
+    var sigue = e.target.closest ? e.target.closest("[data-seguir-ajustes]") : null;
+    if (sigue){
+      var caja2 = pie(sigue.dataset.seguirAjustes);
+      caja2.querySelector(".confirmar").hidden = true;
+      caja2.querySelector("[data-cancelar-ajustes]").hidden = false;
+    }
+  });
+
   ir((location.hash || "").replace("#", ""));
 
   /* ---- abrir un conflicto ----
@@ -1069,6 +1236,7 @@ table.pares tr:last-child td{border-bottom:0}
     if (fila) fila.classList.remove("sucio");
     ed.hidden = true;
     if (bot) bot.hidden = false;
+    limpiaPestanaSi(ed.closest("main>section"));
   }
 
   function sincroniza(ed){
@@ -1136,6 +1304,41 @@ table.pares tr:last-child td{border-bottom:0}
     }
     var fila = nodo.closest(".bloq");
     if (fila) fila.classList.add("sucio");
+    /* El renglón de ajustes, igual que el bloque. Solo el renglón: teñir la
+       tarjeta entera convierte un cambio pequeño en un sobresalto. */
+    var renglon = nodo.closest(".campo");
+    if (renglon) renglon.classList.add("sucio");
+    var cuenta = nodo.closest(".cuenta-fila");
+    if (cuenta) cuenta.classList.add("sucio");
+    marcaPestana(nodo, true);
+  }
+
+  /* ---- el punto de la pestaña ----
+     Cambiar de pestaña no descarta nada —son el mismo HTML que se muestra y se
+     esconde—, así que algo tiene que recordártelo desde fuera de la sección. */
+  function marcaPestana(nodo, sucia){
+    var seccion = nodo.closest ? nodo.closest("main>section") : null;
+    if (!seccion) return;
+    var boton = document.querySelector('nav.lado [data-ir="' +
+      seccion.id.replace("p-", "") + '"]');
+    if (!boton) return;
+    var punto = boton.querySelector(".punto-pest");
+    if (sucia && !punto){
+      punto = document.createElement("span");
+      punto.className = "punto-pest";
+      punto.title = "unsaved changes";
+      boton.appendChild(punto);
+    } else if (!sucia && punto){
+      punto.remove();
+    }
+  }
+
+  /* ¿Queda algo sin guardar en esta sección? Un bloque abierto con cambios, un
+     renglón de ajustes teñido, o una cuenta a medio renombrar. */
+  function limpiaPestanaSi(seccion){
+    if (!seccion) return;
+    var sucio = seccion.querySelector(".bloq.sucio, .campo.sucio, .cuenta-fila.sucio");
+    if (!sucio) marcaPestana(seccion, false);
   }
   document.addEventListener("input", function(e){ ensucia(e.target); });
   document.addEventListener("change", function(e){

@@ -11,6 +11,7 @@ import random
 import time
 from datetime import datetime, timedelta, timezone
 
+from google.auth.exceptions import RefreshError
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
@@ -25,7 +26,14 @@ class CredencialesFaltantes(Exception):
 
 
 class AccesoBloqueado(Exception):
-    """El administrador de Workspace bloqueó la app para esa cuenta."""
+    """Esta cuenta no se puede usar hasta que la reconectes.
+
+    Dos motivos distintos acaban aquí a propósito: que el administrador de
+    Workspace bloqueara la app, y que Google deje de aceptar el permiso
+    guardado (lo revocaste, caducó, o cambió la contraseña). Para el resto del
+    programa son lo mismo —esta cuenta no responde y las demás sí—, y tener un
+    solo tipo de error evita que cada sitio tenga que acordarse de los dos.
+    """
 
 
 # --- Aguante frente a los límites de Google ----------------------------------
@@ -144,12 +152,25 @@ def service_for(conn, acct):
     )
     if not creds.valid:
         if creds.expired and creds.refresh_token:
-            creds.refresh(Request())
+            # Si Google rechaza el permiso guardado, la librería lanza su
+            # propia excepción. Se traduce aquí, en el único punto por el que
+            # pasan TANTO las lecturas como las escrituras, para que el resto
+            # del programa solo tenga que conocer `AccesoBloqueado`. Sin esta
+            # traducción, la lectura lo capturaba —tiene un `except Exception`—
+            # y la escritura no, así que una cuenta caducada mataba el ciclo
+            # entero y las otras dos cuentas se quedaban sin sincronizar.
+            try:
+                creds.refresh(Request())
+            except RefreshError as e:
+                raise AccesoBloqueado(
+                    f"Google no longer accepts the saved permission for "
+                    f"{acct['email']}. Reconnect the account under Accounts."
+                ) from e
             db.save_token(conn, acct["id"], creds.to_json())
         else:
             raise AccesoBloqueado(
-                f"El permiso de {acct['email']} ya no sirve. Reconecta la cuenta "
-                "desde el dashboard."
+                f"The permission for {acct['email']} no longer works. "
+                "Reconnect the account under Accounts."
             )
     return _service_from_creds(creds)
 

@@ -285,6 +285,10 @@ def apply_plan(conn, ops, simulation: bool):
     accounts = {a["id"]: a for a in db.accounts(conn)}
     done = {"create": 0, "update": 0, "delete": 0, "error": 0}
     total = len(ops)
+    # Las cuentas que ya dijeron que no durante este ciclo. Una cuenta sin
+    # permiso no va a recuperarlo a mitad del lote, y volver a intentarlo
+    # trescientas veces son trescientas salidas a internet para fallar igual.
+    sin_acceso = set()
 
     if not simulation and total > 50:
         db.log(conn, "lote_grande",
@@ -300,6 +304,10 @@ def apply_plan(conn, ops, simulation: bool):
         if simulation:
             db.log(conn, "simulacion", describe(op))
             done[op["action"]] += 1
+            continue
+
+        if op["target_account_id"] in sin_acceso:
+            done["error"] += 1
             continue
 
         # En lotes grandes, dejar rastro del avance para que el dashboard no
@@ -380,9 +388,24 @@ def apply_plan(conn, ops, simulation: bool):
             # La barrera de seguridad se activó. Es una buena noticia.
             done["error"] += 1
             db.log(conn, "bloqueado_por_seguridad", str(e), "error")
+        except google_cal.AccesoBloqueado as e:
+            # Una cuenta caída no puede llevarse por delante a las otras dos.
+            # Se apunta, se avisa en Accounts, y el lote sigue con el resto.
+            sin_acceso.add(op["target_account_id"])
+            done["error"] += 1
+            conn.execute("UPDATE accounts SET last_error = ? WHERE id = ?",
+                         (str(e)[:500], op["target_account_id"]))
+            conn.commit()
+            db.log(conn, "cuenta_sin_acceso", f"{target['label']}: {e}", "error")
         except HttpError as e:
             done["error"] += 1
             db.log(conn, "error_google", f"{describe(op)} → {e}", "error")
+        except Exception as e:  # noqa: BLE001 — el ciclo nunca debe morir
+            # La lectura ya tenía esta red; la escritura no, y por eso un fallo
+            # inesperado en una operación abortaba el lote entero y dejaba la
+            # contabilidad a medias. Queda en el log, donde se mira.
+            done["error"] += 1
+            db.log(conn, "error_inesperado", f"{describe(op)} → {e}", "error")
 
     return done
 

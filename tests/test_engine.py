@@ -852,3 +852,87 @@ def test_la_zona_horaria_sale_del_computador_no_del_codigo():
         else:
             os.environ["CALSYNC_TZ"] = previo
         reload(config)
+
+
+# --- Una cuenta caída no puede tumbar el ciclo -------------------------------
+#
+# El caso real: el permiso de Galactic caducó un martes. Google devolvía
+# `invalid_grant`, la excepción se escapaba del bucle de escritura —que solo
+# capturaba HttpError— y el ciclo entero moría en la primera operación dirigida
+# a esa cuenta. Resultado: Ruca y Personal llevaban tres días sin sincronizar,
+# el plan recalculaba las mismas 315 operaciones cada tres minutos, y «Sync
+# now» devolvía una página de Internal Server Error.
+
+def test_una_cuenta_sin_permiso_no_para_a_las_demas(conn, tres_cuentas, monkeypatch):
+    caida = tres_cuentas["Galactic"]
+    intentos = {"galactic": 0, "otras": 0}
+
+    def crear(conn_, acct, body):
+        if acct["id"] == caida:
+            intentos["galactic"] += 1
+            raise google_cal.AccesoBloqueado("Reconnect the account under Accounts.")
+        intentos["otras"] += 1
+        return {"id": f"nuevo-{intentos['otras']}"}
+
+    monkeypatch.setattr(google_cal, "create_event", crear)
+    engine.store_events(conn, tres_cuentas["Ruca"], [evento("junta-1")])
+    ops, _ = engine.compute_plan(conn)
+    hacia_galactic = [o for o in ops if o["target_account_id"] == caida]
+    assert len(hacia_galactic) >= 1, "la prueba necesita trabajo para la cuenta caída"
+
+    hecho = engine.apply_plan(conn, ops, simulation=False)
+
+    assert hecho["error"] >= 1, "el fallo se cuenta, no se esconde"
+    assert hecho["create"] >= 1, "lo que iba a las otras cuentas sí se escribió"
+    assert intentos["galactic"] == 1, (
+        "a una cuenta que ya dijo que no no se le vuelve a preguntar en el mismo ciclo"
+    )
+
+    fila = db.account(conn, caida)
+    assert "Reconnect" in (fila["last_error"] or ""), (
+        "y queda dicho en Accounts, que es donde se arregla"
+    )
+
+
+def test_un_fallo_inesperado_no_aborta_el_lote(conn, tres_cuentas, monkeypatch):
+    """La lectura ya tenía esta red y la escritura no. Una operación que
+    revienta por algo que no habíamos previsto no puede dejar la contabilidad
+    de las demás a medias."""
+    llamadas = {"n": 0}
+
+    def crear(conn_, acct, body):
+        llamadas["n"] += 1
+        if llamadas["n"] == 1:
+            raise ValueError("algo que nadie vio venir")
+        return {"id": f"nuevo-{llamadas['n']}"}
+
+    monkeypatch.setattr(google_cal, "create_event", crear)
+    engine.store_events(conn, tres_cuentas["Ruca"], [evento("junta-1")])
+    ops, _ = engine.compute_plan(conn)
+
+    hecho = engine.apply_plan(conn, ops, simulation=False)
+    assert hecho["error"] == 1 and hecho["create"] == len(ops) - 1
+    registro = [r["action"] for r in conn.execute("SELECT action FROM oplog")]
+    assert "error_inesperado" in registro, "y queda en el log, no en silencio"
+
+
+def test_el_permiso_rechazado_se_traduce_a_acceso_bloqueado(conn, tres_cuentas, monkeypatch):
+    """Google lanza su propia excepción cuando ya no acepta el permiso. Si no
+    se traduce aquí, cada sitio del programa tendría que acordarse de ella —y
+    el bucle de escritura no se acordaba."""
+    from google.auth.exceptions import RefreshError
+
+    class CredencialCaducada:
+        valid = False
+        expired = True
+        refresh_token = "da-igual"
+        def refresh(self, _req):
+            raise RefreshError("invalid_grant: Bad Request")
+
+    monkeypatch.setattr(google_cal.Credentials, "from_authorized_user_info",
+                        staticmethod(lambda *a, **k: CredencialCaducada()))
+    acct = db.account(conn, tres_cuentas["Galactic"])
+
+    with pytest.raises(google_cal.AccesoBloqueado) as fallo:
+        google_cal.service_for(conn, acct)
+    assert "Reconnect" in str(fallo.value), "el mensaje dice qué hacer"
