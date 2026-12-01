@@ -1272,7 +1272,7 @@ def evento_largo(inicio_local, fin_local, **extra):
 
 
 def test_el_ooo_de_veinticinco_horas_deja_de_ocupar_tiempo():
-    lunes = date(2026, 11, 9)
+    lunes = proximo_lunes()
     evt = evento_largo(habits.local(lunes, time(5, 0)),
                        habits.local(lunes + timedelta(days=1), time(6, 0)))
     assert habits.ocupa_tiempo(evt, {}), "sin la regla, sigue ocupando como siempre"
@@ -1285,7 +1285,7 @@ def test_el_ooo_de_veinticinco_horas_deja_de_ocupar_tiempo():
 def test_un_offsite_de_nueve_a_seis_sigue_ocupando():
     """Doce horas no es un número cualquiera: un día entero de trabajo cabe
     debajo, y ese sí tiene que bloquear tu tiempo."""
-    lunes = date(2026, 11, 9)
+    lunes = proximo_lunes()
     evt = evento_largo(habits.local(lunes, time(9, 0)), habits.local(lunes, time(18, 0)))
     assert habits.ocupa_tiempo(evt, REGLA)
 
@@ -1294,7 +1294,7 @@ def test_terminar_a_medianoche_no_es_cruzar_de_dia():
     """Un evento de 22:00 a 00:00 lleva la fecha del día siguiente en su final
     pero no se mete en él. Sin el margen, toda reunión que acaba a las doce
     saldría marcada como larga."""
-    lunes = date(2026, 11, 9)
+    lunes = proximo_lunes()
     evt = evento_largo(habits.local(lunes, time(22, 0)),
                        habits.local(lunes + timedelta(days=1), time(0, 0)))
     assert habits.ocupa_tiempo(evt, REGLA)
@@ -1303,7 +1303,7 @@ def test_terminar_a_medianoche_no_es_cruzar_de_dia():
 def test_un_ooo_largo_del_mismo_dia_tambien_cae():
     """La segunda condición existe para esto: no cruza la medianoche, pero
     tampoco es una reunión."""
-    lunes = date(2026, 11, 9)
+    lunes = proximo_lunes()
     evt = evento_largo(habits.local(lunes, time(7, 0)), habits.local(lunes, time(22, 0)))
     assert not habits.ocupa_tiempo(evt, REGLA)
 
@@ -1312,7 +1312,7 @@ def test_un_dia_completo_lo_sigue_decidiendo_su_propia_regla():
     """Un evento de día completo dura 24 horas y cruza la medianoche, así que
     la regla nueva lo atraparía. No debe: si apagaste «All-day events» es
     porque quieres que te bloqueen, y esta regla no puede pisar esa decisión."""
-    lunes = date(2026, 11, 9)
+    lunes = proximo_lunes()
     evt = evento_largo(habits.local(lunes, time(0, 0)),
                        habits.local(lunes + timedelta(days=1), time(0, 0)), all_day=1)
     assert not rules.demasiado_largo(evt, REGLA)
@@ -1321,7 +1321,7 @@ def test_un_dia_completo_lo_sigue_decidiendo_su_propia_regla():
 def test_el_ooo_largo_libera_el_almuerzo(conn, cuentas):
     """La prueba de verdad: el conflicto que veías en el dashboard desaparece
     y el bloque encuentra sitio."""
-    lunes = date(2026, 11, 9)
+    lunes = proximo_lunes()
     conn.execute(
         "INSERT INTO source_events (account_id, event_id, summary, start_raw, end_raw, "
         "start_utc, end_utc, all_day, transparency, status, my_response, has_guests, "
@@ -1347,12 +1347,13 @@ def test_el_ooo_largo_libera_el_almuerzo(conn, cuentas):
 def test_la_franja_dice_el_dia_cuando_el_evento_lo_cambia():
     """Veinticinco horas no pueden leerse como una. Era lo que escondía al
     culpable en «Needs your attention»."""
-    lunes = date(2026, 11, 9)
+    lunes = proximo_lunes()
     corto = habits.franja(habits.local(lunes, time(13, 0)), habits.local(lunes, time(14, 30)))
     assert corto == "13:00–14:30"
+    martes = lunes + timedelta(days=1)
     largo = habits.franja(habits.local(lunes, time(5, 0)),
-                          habits.local(lunes + timedelta(days=1), time(6, 0)))
-    assert "Nov 10" in largo and largo != "05:00–06:00"
+                          habits.local(martes, time(6, 0)))
+    assert f"{martes:%b} {martes.day}" in largo and largo != "05:00–06:00"
 
 
 def test_una_opcion_nueva_no_nace_apagada(conn):
@@ -1386,7 +1387,7 @@ def mete_evento(conn, cuenta_id, evento_id, summary, inicio, fin, **extra):
 
 
 def test_un_evento_ignorado_deja_el_hueco_libre(conn, cuentas):
-    lunes = date(2026, 11, 9)
+    lunes = proximo_lunes()
     mete_evento(conn, cuentas["Ruca"], "reunion", "Comité",
                 habits.local(lunes, time(13, 0)), habits.local(lunes, time(14, 30)))
     assert habits.ocupado_en(conn, lunes), "antes de ignorarlo, ocupa"
@@ -1402,7 +1403,7 @@ def test_un_evento_ignorado_deja_el_hueco_libre(conn, cuentas):
 def test_un_conflicto_dice_a_quien_culpar(conn, cuentas):
     """Sin identidad el panel no puede ofrecer nada: una fila sin culpables es
     solo texto."""
-    lunes = date(2026, 11, 9)
+    lunes = proximo_lunes()
     mete_evento(conn, cuentas["Ruca"], "janina", "Janina OOO",
                 habits.local(lunes, time(5, 0)),
                 habits.local(lunes + timedelta(days=1), time(6, 0)))
@@ -1415,7 +1416,10 @@ def test_un_conflicto_dice_a_quien_culpar(conn, cuentas):
     culpable = sin_lugar[0]["culpables"][0]
     assert culpable["evento_id"] == "janina"
     assert culpable["cuenta_id"] == cuentas["Ruca"]
-    assert "Nov 10" in culpable["cuando"], "el panel dice cuándo acaba de verdad"
+    martes = lunes + timedelta(days=1)
+    assert f"{martes:%b} {martes.day}" in culpable["cuando"], (
+        "el panel dice cuándo acaba de verdad"
+    )
 
 
 def test_la_pareja_de_un_choque_no_depende_del_orden(conn, cuentas):
@@ -1428,7 +1432,7 @@ def test_la_pareja_de_un_choque_no_depende_del_orden(conn, cuentas):
 
 
 def test_descartar_un_choque_esconde_solo_ese(conn, cuentas):
-    lunes = date(2026, 11, 9)
+    lunes = proximo_lunes()
     mete_evento(conn, cuentas["Ruca"], "uno", "Scrum",
                 habits.local(lunes, time(9, 0)), habits.local(lunes, time(9, 30)))
     mete_evento(conn, cuentas["Galactic"], "dos", "Standup",
@@ -1461,3 +1465,109 @@ def test_lo_silenciado_se_olvida_solo_cuando_ya_no_importa(conn, cuentas):
     quedan = {f["event_id"] for f in db.eventos_ignorados(conn)}
     assert "viejo" not in quedan, "pasó y su evento ya no existe: se olvida"
     assert "porvenir" in quedan, "todavía no ha llegado: se respeta"
+
+
+# --- Un bloque puesto a mano sobrevive al planificador -----------------------
+#
+# El arrastre escribe `by_hand = 1`, igual que mover el bloque desde Google.
+# Las comprobaciones de `decidir_slots` deciden si tiene sentido colocar ese
+# hábito ese día, y cada `continue` es una orden de borrado: para un sitio que
+# elegiste tú, ninguna aplica.
+
+def pon_a_mano(conn, habit_id, dia, hhmm_str, minutos=90):
+    conn.execute(
+        "INSERT OR REPLACE INTO habit_slots (habit_id, day, start_local, minutes, by_hand) "
+        "VALUES (?, ?, ?, ?, 1)",
+        (habit_id, dia.isoformat(),
+         habits.local(dia, habits.hhmm(hhmm_str)).isoformat(), minutos))
+    conn.commit()
+
+
+def test_un_bloque_a_mano_sobrevive_en_un_dia_apagado(conn, cuentas):
+    """Arrastrar el almuerzo a un sábado lo borraba tres minutos después, sin
+    decir nada: `decidir_slots` ni miraba los días que el hábito tiene
+    apagados."""
+    lunch = habito(conn, "Lunch")
+    conn.execute("UPDATE habits SET days = '0,1,2,3,4' WHERE id = ?", (lunch["id"],))
+    sabado = proximo_lunes() + timedelta(days=5)
+    assert sabado.weekday() == 5
+    pon_a_mano(conn, lunch["id"], sabado, "13:00")
+
+    slots, _ = habits.decidir_slots(conn)
+    assert (lunch["id"], sabado.isoformat()) in slots, "lo pusiste ahí a propósito"
+    assert slots[(lunch["id"], sabado.isoformat())]["by_hand"] is True
+
+
+def test_un_bloque_a_mano_sobrevive_fuera_de_su_ventana(conn, cuentas):
+    """`by_hand` ya eximía de la ventana al colocar, pero el día se descartaba
+    antes de llegar ahí si la ventana ya había cerrado."""
+    lunch = habito(conn, "Lunch")
+    conn.execute("UPDATE habits SET window_start='11:30', window_end='15:00' WHERE id=?",
+                 (lunch["id"],))
+    manana = habits.hoy() + timedelta(days=1)
+    pon_a_mano(conn, lunch["id"], manana, "21:00")
+
+    slots, _ = habits.decidir_slots(conn)
+    elegido = slots.get((lunch["id"], manana.isoformat()))
+    assert elegido and elegido["start_local"].endswith("21:00:00-05:00"), (
+        "la hora que elegiste se respeta aunque caiga fuera de su horario"
+    )
+
+
+def test_un_bloque_a_mano_no_lo_tumba_la_cuota_semanal(conn, cuentas):
+    """Si el cupo de la semana ya está lleno, el bloque que moviste tú no es el
+    que sobra."""
+    ejercicio = habito(conn, "Exercise")
+    conn.execute("UPDATE habits SET per_week = 1, days = '0,1,2,3,4' WHERE id = ?",
+                 (ejercicio["id"],))
+    lunes = proximo_lunes()
+    pon_a_mano(conn, ejercicio["id"], lunes + timedelta(days=3), "18:00")
+
+    slots, _ = habits.decidir_slots(conn)
+    delEjercicio = [d for (h, d) in slots if h == ejercicio["id"]]
+    assert (lunes + timedelta(days=3)).isoformat() in delEjercicio
+
+
+def test_sin_la_marca_a_mano_el_dia_apagado_se_sigue_ignorando(conn, cuentas):
+    """La excepción es para lo que decidiste tú, no una puerta abierta: un slot
+    normal en un día apagado se sigue descartando."""
+    lunch = habito(conn, "Lunch")
+    conn.execute("UPDATE habits SET days = '0,1,2,3,4' WHERE id = ?", (lunch["id"],))
+    sabado = proximo_lunes() + timedelta(days=5)
+    conn.execute(
+        "INSERT OR REPLACE INTO habit_slots (habit_id, day, start_local, minutes, by_hand) "
+        "VALUES (?, ?, ?, 90, 0)",
+        (lunch["id"], sabado.isoformat(),
+         habits.local(sabado, habits.hhmm("13:00")).isoformat()))
+    conn.commit()
+
+    slots, _ = habits.decidir_slots(conn)
+    assert (lunch["id"], sabado.isoformat()) not in slots
+
+
+def test_arrastrar_vale_para_esa_fecha_y_no_para_las_siguientes(conn, cuentas):
+    """Un bloque movido a mano es una excepción de ESE día, nunca una regla.
+
+    No existe un estado «este bloque ahora va libre»: `habit_slots` guarda una
+    fila por bloque y fecha, y `by_hand` es una columna de esa fila. La semana
+    siguiente es otra fila y nace limpia. Si esto se rompiera, mover el almuerzo
+    una tarde lo sacaría de su horario para siempre, en silencio.
+    """
+    lunch = habito(conn, "Lunch")
+    conn.execute("UPDATE habits SET window_start='11:30', window_end='15:00', "
+                 "days='0,1,2,3,4' WHERE id = ?", (lunch["id"],))
+    conn.commit()
+
+    lunes = proximo_lunes()
+    siguiente = lunes + timedelta(days=7)
+    pon_a_mano(conn, lunch["id"], lunes, "21:00")
+
+    slots, _ = habits.decidir_slots(conn)
+    movido = slots[(lunch["id"], lunes.isoformat())]
+    normal = slots[(lunch["id"], siguiente.isoformat())]
+
+    assert movido["start_local"].endswith("21:00:00-05:00") and movido["by_hand"] is True
+    assert normal["by_hand"] is False, "la semana siguiente no hereda la excepción"
+    hora = datetime.fromisoformat(normal["start_local"])
+    assert habits.local(siguiente, habits.hhmm("11:30")) <= hora, "y vuelve a su ventana"
+    assert hora < habits.local(siguiente, habits.hhmm("15:00"))

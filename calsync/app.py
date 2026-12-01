@@ -8,13 +8,14 @@ sincronización cada pocos minutos en un hilo de fondo.
 import os
 import subprocess
 import threading
+from datetime import date, timedelta
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from fastapi import FastAPI, Form, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
 from . import config, db, engine, google_cal, habits
@@ -533,6 +534,89 @@ async def recuperar_choque(request: Request):
     finally:
         conn.close()
     return volver("dashboard")
+
+
+# `/blocks/move` y no `/block/move`: `/block/{habit_id}` ya existe y se queda
+# con cualquier cosa que venga detrás de `/block/`, así que «move» le llegaba
+# como id y FastAPI respondía 422 sin que nada tocara la base.
+@app.post("/blocks/move")
+async def mover_bloque(request: Request):
+    """Arrastrar un bloque en el calendario del dashboard.
+
+    Produce el MISMO estado que mover el bloque desde Google: la hora nueva en
+    `habit_slots` con `by_hand = 1`. El resto —empujarlo a las tres cuentas— ya
+    lo hace el ciclo, sin código nuevo.
+
+    Las reglas se comprueban aquí y no solo en el navegador. El navegador pinta
+    de rojo lo que no vale para que lo sepas antes de soltar, pero eso es una
+    cortesía: la verdad se decide donde está la base.
+    """
+    form = await request.form()
+    try:
+        habit_id = int(form["habit_id"])
+        dia_origen = date.fromisoformat(form["day"])
+        dia_destino = date.fromisoformat(form["to_day"])
+        inicio = habits.local(dia_destino, habits.hhmm(form["start"]))
+    except (KeyError, ValueError):
+        return JSONResponse({"ok": False, "why": "That move did not make sense."}, 400)
+
+    conn = db.connect()
+    try:
+        fila = conn.execute(
+            "SELECT s.minutes, h.name FROM habit_slots s JOIN habits h ON h.id = s.habit_id "
+            "WHERE s.habit_id = ? AND s.day = ?", (habit_id, dia_origen.isoformat())
+        ).fetchone()
+        if fila is None:
+            return JSONResponse({"ok": False, "why": "That block is no longer there."}, 404)
+
+        if inicio <= habits.ahora():
+            return JSONResponse(
+                {"ok": False, "why": "That time has already passed."}, 409)
+
+        horizonte = habits.hoy() + timedelta(days=config.HABITS_HORIZON_DAYS)
+        if not habits.hoy() <= dia_destino <= horizonte:
+            return JSONResponse(
+                {"ok": False, "why": "That day is outside the planned horizon."}, 409)
+
+        if dia_destino != dia_origen and conn.execute(
+            "SELECT 1 FROM habit_slots WHERE habit_id = ? AND day = ?",
+            (habit_id, dia_destino.isoformat()),
+        ).fetchone():
+            # La garantía entera del arrastre está en esta rama: si el día de
+            # destino ya tiene este bloque, no hay dónde ponerlo y no se borra
+            # nada. Sin ella, cada movimiento entre días costaba un bloque.
+            return JSONResponse(
+                {"ok": False, "why": f'That day already has a "{fila["name"].strip()}".'}, 409)
+
+        if dia_destino == dia_origen:
+            conn.execute(
+                "UPDATE habit_slots SET start_local = ?, by_hand = 1 "
+                "WHERE habit_id = ? AND day = ?",
+                (inicio.isoformat(), habit_id, dia_origen.isoformat()),
+            )
+        else:
+            # Mover es sacarlo de donde estaba. Sin la marca de saltado, el
+            # siguiente ciclo vuelve a llenar el día de origen y lo que hiciste
+            # se lee como copiar, no como mover. Es esa FECHA, no ese día de la
+            # semana: el lunes siguiente no se entera.
+            conn.execute("DELETE FROM habit_slots WHERE habit_id = ? AND day = ?",
+                         (habit_id, dia_origen.isoformat()))
+            conn.execute("INSERT OR IGNORE INTO habit_skips (habit_id, day) VALUES (?, ?)",
+                         (habit_id, dia_origen.isoformat()))
+            conn.execute("DELETE FROM habit_skips WHERE habit_id = ? AND day = ?",
+                         (habit_id, dia_destino.isoformat()))
+            conn.execute(
+                "INSERT INTO habit_slots (habit_id, day, start_local, minutes, by_hand) "
+                "VALUES (?, ?, ?, ?, 1)",
+                (habit_id, dia_destino.isoformat(), inicio.isoformat(), fila["minutes"]),
+            )
+        conn.commit()
+        db.log(conn, "bloque_arrastrado",
+               f'{fila["name"].strip()} → {dia_destino} {inicio:%H:%M}; '
+               "pushing to the other accounts")
+    finally:
+        conn.close()
+    return JSONResponse({"ok": True})
 
 
 @app.post("/trash/restore")

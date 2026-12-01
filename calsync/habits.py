@@ -573,38 +573,49 @@ def decidir_slots(conn):
             usados_por_semana[hecha] = usados_por_semana.get(hecha, 0) + 1
 
         for dia in dias_del_horizonte():
-            if dia.weekday() not in validos:
+            clave_dia = dia.isoformat()
+
+            # Un sitio que elegiste tú sobrevive a las reglas de abajo.
+            #
+            # Las cuatro comprobaciones que siguen deciden si TIENE SENTIDO
+            # colocar este hábito ese día, y cada `continue` es una orden de
+            # borrado. Para un bloque que pusiste a mano ninguna de las cuatro
+            # aplica: lo moviste ahí a propósito, igual que `by_hand` ya lo
+            # exime de su ventana horaria. Sin esta línea, arrastrar el almuerzo
+            # a un sábado lo borraba tres minutos después, sin decir nada.
+            anterior = previos.get((habito["id"], clave_dia))
+            puesto_a_mano = bool(anterior and anterior["by_hand"])
+
+            if dia.weekday() not in validos and not puesto_a_mano:
                 continue
 
-            if (habito["id"], dia.isoformat()) in slots:
+            if (habito["id"], clave_dia) in slots:
                 continue          # ya ocurrió; no se reagenda el pasado
 
             semana = semana_de(dia)
-            if cuota and usados_por_semana.get(semana, 0) >= cuota:
+            if cuota and usados_por_semana.get(semana, 0) >= cuota and not puesto_a_mano:
                 continue
 
             # Si la ventana del día ya se cerró, no es un conflicto: es que el
             # día ya pasó. No se reporta nada.
-            if local(dia, hhmm(habito["window_end"])) <= ahora():
+            if local(dia, hhmm(habito["window_end"])) <= ahora() and not puesto_a_mano:
                 continue
 
             # Al final del día, lo que queda de ventana puede ser más corto que
             # el mínimo del hábito. Eso no es un conflicto que revisar: es que
             # el día se está acabando. Sin esta regla verías «Exercise no cupo»
             # cada tarde a las siete.
-            if habito["kind"] == "flexible":
+            if habito["kind"] == "flexible" and not puesto_a_mano:
                 queda = local(dia, hhmm(habito["window_end"])) - max(
                     local(dia, hhmm(habito["window_start"])), ahora()
                 )
                 if queda < timedelta(minutes=habito["min_minutes"] or habito["ideal_minutes"]):
                     continue
 
-            clave_dia = dia.isoformat()
             if (habito["id"], clave_dia) in saltar:
                 continue          # lo borraste a mano ese día; se respeta
             ocupado = unir(ocupado_en(conn, dia, reglas) + reservado_por_dia.get(dia, []))
 
-            anterior = previos.get((habito["id"], clave_dia))
             inicio = minutos = None
             a_mano = False
 
@@ -903,7 +914,7 @@ def piezas_del_dia(conn, dia: date, con_reuniones: bool = True, reglas=None):
     """
     piezas = []
     for fila in conn.execute(
-        "SELECT s.start_local, s.minutes, h.name, h.color_id "
+        "SELECT s.habit_id, s.start_local, s.minutes, h.name, h.color_id "
         "FROM habit_slots s JOIN habits h ON h.id = s.habit_id WHERE s.day = ?",
         (dia.isoformat(),),
     ):
@@ -916,6 +927,10 @@ def piezas_del_dia(conn, dia: date, con_reuniones: bool = True, reglas=None):
             "color": config.COLOR_HEX.get(fila["color_id"] or "", ""),
             "cuenta": "",
             "tipo": "bloque",
+            # Sin esto un bloque dibujado es solo un rectángulo de color: no se
+            # puede arrastrar lo que no se sabe qué es.
+            "habit_id": fila["habit_id"],
+            "dia": dia.isoformat(),
         })
     if con_reuniones:
         for evt in eventos_reales(conn, dia, reglas):

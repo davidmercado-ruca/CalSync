@@ -180,6 +180,24 @@ details.plegable .adentro{padding-top:11px;font-size:12.5px;color:var(--tinta-2)
 [hidden]{display:none!important}
 .confirmar{display:inline-flex;gap:7px}
 .pie-ajustes{display:flex;gap:9px;align-items:center;flex-wrap:wrap;margin-top:4px}
+/* ---- arrastrar un bloque ----
+   Se selecciona por el atributo que lleva la identidad, no por una clase
+   nueva: `bloque` ya existe arriba con su propio margen, y reutilizar ese
+   nombre aquí pinta cada bloque 17px por debajo de su hora. */
+.ev[data-bloque]{cursor:grab;touch-action:none;user-select:none}
+.ev[data-bloque]:active{cursor:grabbing}
+/* El que llevas en la mano: se despega del resto y deja ver lo que hay debajo. */
+.ev.volando{z-index:30;opacity:.92;box-shadow:0 8px 22px rgba(0,0,0,.22);cursor:grabbing}
+/* Cuando el sitio no vale, el bloque mismo lo dice. */
+.ev.prohibido{opacity:.5;outline:2px solid var(--rojo);outline-offset:-2px}
+.reloj-arrastre{position:fixed;z-index:60;pointer-events:none;
+  background:var(--sel);color:var(--sel-texto);font-size:11.5px;font-weight:600;
+  padding:4px 9px;border-radius:7px;white-space:nowrap;
+  box-shadow:0 4px 14px rgba(0,0,0,.25)}
+.reloj-arrastre.mal{background:var(--rojo);color:#fff}
+.recado-arrastre{font-size:12px;color:var(--tinta-2);background:var(--tarjeta);
+  border:1px solid var(--linea);border-radius:9px;padding:9px 13px}
+.recado-arrastre.mal{color:var(--rojo);border-color:var(--rojo);background:var(--rojo-fondo)}
 .cal-marco{background:var(--tarjeta);border:1px solid var(--linea);border-radius:11px;overflow:hidden}
 .cal-scroll{overflow:auto}
 .cal{min-width:660px;position:relative}
@@ -524,6 +542,9 @@ table.pares tr:last-child td{border-bottom:0}
   </div>
 
   <div id="calWrap">{% include "_semana.html" %}</div>
+  {# Lo que pasó al soltar. Debajo del calendario y no encima: un aviso que
+     tapa la rejilla te obliga a esperar para ver lo que acabas de hacer. #}
+  <p class="recado-arrastre" id="recado-arrastre" hidden></p>
 
   <div class="tarjeta"><div class="cuerpo">
     <form method="post" action="/sync"
@@ -1086,6 +1107,133 @@ table.pares tr:last-child td{border-bottom:0}
         location.href = "/?week=" + semana +
           (reuniones === undefined ? "" : "&meetings=" + (reuniones ? 1 : 0)) + "#dashboard";
       });
+  }
+
+  /* ---- arrastrar un bloque ----
+     La geometría es la misma que dibuja el servidor: {{ px_hora }} píxeles por
+     hora. Si ese número cambia, no hay nada más que tocar aquí.
+
+     El navegador solo propone: calcula, pinta y manda. Quien decide si el
+     movimiento vale es la ruta, que es la que tiene la base delante. */
+  var PX_HORA = {{ px_hora }}, PASO = 15;
+  var llevando = null, relojito = null;
+
+  function dosCifras(n){ return (n < 10 ? "0" : "") + n; }
+
+  function porQueNo(destino){
+    if (destino.cuando <= new Date()) return "Already gone";
+    var ya = calWrap.querySelector('.ev[data-bloque="' + llevando.bloque +
+      '"][data-dia="' + destino.dia + '"]');
+    if (ya && ya !== llevando.ev) return "That day already has one";
+    return null;
+  }
+
+  function dondeCae(e){
+    var col = null;
+    document.elementsFromPoint(e.clientX, e.clientY).forEach(function(n){
+      if (!col && n.classList && n.classList.contains("col")) col = n;
+    });
+    if (!col) col = llevando.colOrigen;
+    var caja = col.getBoundingClientRect();
+    var y = e.clientY - caja.top - llevando.agarre;
+    var minutos = Math.round(y * 60 / PX_HORA / PASO) * PASO;
+    minutos = Math.max(0, Math.min(24 * 60 - llevando.minutos, minutos));
+    var dia = col.dataset.fecha;
+    var partes = dia.split("-");
+    return {
+      col: col, dia: dia, minutos: minutos,
+      cuando: new Date(partes[0], partes[1] - 1, partes[2],
+                       Math.floor(minutos / 60), minutos % 60)
+    };
+  }
+
+  calWrap.addEventListener("pointerdown", function(e){
+    var ev = e.target.closest ? e.target.closest(".ev[data-bloque]") : null;
+    if (!ev || e.button !== 0) return;
+    e.preventDefault();
+    var caja = ev.getBoundingClientRect();
+    llevando = {
+      ev: ev, bloque: ev.dataset.bloque, diaOrigen: ev.dataset.dia,
+      minutos: Number(ev.dataset.min), colOrigen: ev.closest(".col"),
+      agarre: e.clientY - caja.top, movido: false, destino: null
+    };
+    ev.setPointerCapture(e.pointerId);
+  });
+
+  calWrap.addEventListener("pointermove", function(e){
+    if (!llevando) return;
+    if (!llevando.movido){
+      llevando.movido = true;
+      llevando.ev.classList.add("volando");
+      relojito = document.createElement("div");
+      relojito.className = "reloj-arrastre";
+      document.body.appendChild(relojito);
+    }
+    var d = dondeCae(e);
+    llevando.destino = d;
+    if (llevando.ev.parentElement !== d.col) d.col.appendChild(llevando.ev);
+    llevando.ev.style.top = Math.round(d.minutos * PX_HORA / 60) + "px";
+
+    var estorbo = porQueNo(d);
+    llevando.ev.classList.toggle("prohibido", !!estorbo);
+    relojito.classList.toggle("mal", !!estorbo);
+    var h = Math.floor(d.minutos / 60), m = d.minutos % 60;
+    var reloj = (h % 12 || 12) + ":" + dosCifras(m) + (h < 12 ? "am" : "pm");
+    relojito.textContent = estorbo || (d.col.dataset.nombre + " · " + reloj);
+    /* La etiqueta del propio bloque también cuenta la hora nueva: leer la
+       vieja mientras lo sueltas en otra es lo contrario de lo que necesitas. */
+    var r = llevando.ev.querySelector(".r");
+    if (r) r.textContent = reloj;
+    relojito.style.left = (e.clientX + 14) + "px";
+    relojito.style.top = (e.clientY - 34) + "px";
+  });
+
+  function suelta(){
+    if (!llevando) return;
+    var l = llevando;
+    llevando = null;
+    if (relojito){ relojito.remove(); relojito = null; }
+    l.ev.classList.remove("volando", "prohibido");
+    if (!l.movido || !l.destino){ return; }
+
+    var d = l.destino;
+    var datos = new URLSearchParams();
+    datos.set("habit_id", l.bloque);
+    datos.set("day", l.diaOrigen);
+    datos.set("to_day", d.dia);
+    datos.set("start", dosCifras(Math.floor(d.minutos / 60)) + ":" +
+                       dosCifras(d.minutos % 60));
+    fetch("/blocks/move", {method: "POST", body: datos})
+      .then(function(r){ return r.json(); })
+      .then(function(j){
+        if (!j.ok) avisa(j.why || "That move did not work.", true);
+        else avisa("Moved. CalSync pushes it to your calendars on the next cycle.", false);
+        /* Siempre se repinta desde el servidor, haya ido bien o mal: así lo que
+           ves es lo que hay en la base, no lo que el navegador creyó hacer. */
+        pideSemana(semanaEnPantalla());
+      })
+      .catch(function(){
+        avisa("Could not reach CalSync.", true);
+        pideSemana(semanaEnPantalla());
+      });
+  }
+  calWrap.addEventListener("pointerup", suelta);
+  calWrap.addEventListener("pointercancel", suelta);
+
+  /* Qué semana se está viendo. La casilla de reuniones ya la lleva encima
+     porque necesita mandarla al cambiar; aquí se reutiliza en vez de
+     inventar otro sitio donde guardar lo mismo. */
+  function semanaEnPantalla(){
+    var casilla = document.getElementById("verReuniones");
+    return casilla ? Number(casilla.dataset.semana) : 0;
+  }
+
+  function avisa(texto, mal){
+    var caja = document.getElementById("recado-arrastre");
+    if (!caja) return;
+    caja.textContent = texto;
+    caja.classList.toggle("mal", !!mal);
+    caja.hidden = false;
   }
 
   calWrap.addEventListener("click", function(e){

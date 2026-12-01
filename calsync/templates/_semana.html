@@ -54,10 +54,19 @@
             {% endfor %}
           </div>
           {% for col in vista.columnas %}
-          <div class="col{{ ' es-hoy' if col.es_hoy }}">
+          {# La columna dice qué fecha es para que soltar un bloque encima
+             sepa a qué día lo estás llevando. #}
+          <div class="col{{ ' es-hoy' if col.es_hoy }}"
+               data-fecha="{{ col.dia }}" data-nombre="{{ col.nombre }} {{ col.numero }}">
             {% for _h, _e, _t in vista.horas %}<div class="h"></div>{% endfor %}
             {% for p in col.piezas %}
+            {# `data-bloque` es lo que hace arrastrable a un bloque. Va como
+               atributo y no como clase a propósito: `bloque` ya existe en los
+               ajustes con su propio margen, y reutilizar ese nombre aquí
+               empujaba cada bloque 17px por debajo de su hora. #}
             <div class="ev{{ ' reunion' if p.tipo == 'reunion' }}{{ ' corto' if p.corto }}"
+                 {% if p.tipo == 'bloque' %}data-bloque="{{ p.habit_id }}"
+                 data-dia="{{ p.dia }}" data-min="{{ p.fin - p.ini }}"{% endif %}
                  style="top:{{ p.top }}px;height:{{ p.alto }}px;left:calc({{ p.izq }}% + 2px);
                         width:calc({{ p.ancho }}% - 4px)
                         {%- if p.tipo == 'bloque' %};background:{{ p.color or '#4285F4' }};color:#fff{% endif %}"

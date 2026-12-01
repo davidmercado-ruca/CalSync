@@ -637,3 +637,134 @@ def test_apagar_no_borra_nada(cliente, monkeypatch):
 def test_las_palabras_de_seguridad_siguen_en_espanol(cliente):
     html = cliente.get("/").text
     assert "APAGAR" in html and "BORRAR" in html
+
+
+# --- Arrastrar un bloque en el calendario ------------------------------------
+
+def mueve(cliente, habit_id, day, to_day, start):
+    return cliente.post("/blocks/move", data={
+        "habit_id": str(habit_id), "day": day, "to_day": to_day, "start": start})
+
+
+def pon_slot(conn, habit_id, dia, hhmm, minutos=90, by_hand=0):
+    conn.execute(
+        "INSERT OR REPLACE INTO habit_slots (habit_id, day, start_local, minutes, by_hand) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (habit_id, dia.isoformat(),
+         habits.local(dia, habits.hhmm(hhmm)).isoformat(), minutos, by_hand))
+    conn.commit()
+
+
+def test_arrastrar_dentro_del_mismo_dia(cliente):
+    """Produce el mismo estado que mover el bloque desde Google: hora nueva y
+    marcado a mano, que es lo que lo exime de su ventana."""
+    conn = db.connect()
+    h = db.habits(conn)[0]["id"]
+    manana = habits.hoy() + timedelta(days=1)
+    pon_slot(conn, h, manana, "13:00")
+    conn.close()
+
+    r = mueve(cliente, h, manana.isoformat(), manana.isoformat(), "15:30")
+    assert r.json() == {"ok": True}
+
+    conn = db.connect()
+    fila = conn.execute("SELECT * FROM habit_slots WHERE habit_id = ? AND day = ?",
+                        (h, manana.isoformat())).fetchone()
+    conn.close()
+    assert fila["start_local"].endswith("15:30:00-05:00") or "15:30" in fila["start_local"]
+    assert fila["by_hand"] == 1
+    assert fila["minutes"] == 90, "arrastrar cambia la hora, nunca la duración"
+
+
+def test_arrastrar_a_un_dia_libre_vacia_el_de_origen(cliente):
+    """Mover es sacarlo de donde estaba. Sin la marca de saltado, el siguiente
+    ciclo vuelve a llenar el día de origen y «mover» se lee como «copiar»."""
+    conn = db.connect()
+    h = db.habits(conn)[0]["id"]
+    manana = habits.hoy() + timedelta(days=1)
+    pasado_manana = habits.hoy() + timedelta(days=2)
+    pon_slot(conn, h, manana, "13:00")
+    conn.close()
+
+    assert mueve(cliente, h, manana.isoformat(),
+                 pasado_manana.isoformat(), "09:00").json() == {"ok": True}
+
+    conn = db.connect()
+    dias = {r["day"] for r in conn.execute(
+        "SELECT day FROM habit_slots WHERE habit_id = ?", (h,))}
+    saltados = {r["day"] for r in conn.execute(
+        "SELECT day FROM habit_skips WHERE habit_id = ?", (h,))}
+    conn.close()
+    assert pasado_manana.isoformat() in dias and manana.isoformat() not in dias
+    assert saltados == {manana.isoformat()}, "solo esa fecha, no ese día de la semana"
+
+
+def test_un_arrastre_nunca_borra_un_bloque(cliente):
+    """La garantía entera del gesto. Si el día de destino ya tiene este bloque,
+    no hay dónde ponerlo y no se toca nada."""
+    conn = db.connect()
+    h = db.habits(conn)[0]["id"]
+    uno = habits.hoy() + timedelta(days=1)
+    dos = habits.hoy() + timedelta(days=2)
+    pon_slot(conn, h, uno, "13:00")
+    pon_slot(conn, h, dos, "14:00")
+    antes = {r["day"]: r["start_local"] for r in conn.execute(
+        "SELECT day, start_local FROM habit_slots WHERE habit_id = ?", (h,))}
+    conn.close()
+
+    r = mueve(cliente, h, uno.isoformat(), dos.isoformat(), "16:00")
+    assert r.status_code == 409 and r.json()["ok"] is False
+    assert "already has" in r.json()["why"]
+
+    conn = db.connect()
+    assert {r["day"]: r["start_local"] for r in conn.execute(
+        "SELECT day, start_local FROM habit_slots WHERE habit_id = ?", (h,))} == antes
+    assert not list(conn.execute("SELECT 1 FROM habit_skips")), "ni se salta el de origen"
+    conn.close()
+
+
+def test_no_se_arrastra_al_pasado(cliente):
+    conn = db.connect()
+    h = db.habits(conn)[0]["id"]
+    hoy = habits.hoy()
+    pon_slot(conn, h, hoy, "23:30")
+    conn.close()
+
+    r = mueve(cliente, h, hoy.isoformat(), hoy.isoformat(), "00:15")
+    assert r.status_code == 409 and "already passed" in r.json()["why"]
+
+
+def test_no_se_arrastra_mas_alla_del_horizonte(cliente):
+    conn = db.connect()
+    h = db.habits(conn)[0]["id"]
+    manana = habits.hoy() + timedelta(days=1)
+    pon_slot(conn, h, manana, "13:00")
+    conn.close()
+
+    lejos = habits.hoy() + timedelta(days=config.HABITS_HORIZON_DAYS + 5)
+    r = mueve(cliente, h, manana.isoformat(), lejos.isoformat(), "13:00")
+    assert r.status_code == 409 and "horizon" in r.json()["why"]
+
+
+def test_arrastrar_un_bloque_que_ya_no_esta(cliente):
+    conn = db.connect()
+    h = db.habits(conn)[0]["id"]
+    conn.close()
+    manana = (habits.hoy() + timedelta(days=1)).isoformat()
+    assert mueve(cliente, h, manana, manana, "13:00").status_code == 404
+
+
+def test_el_calendario_da_identidad_a_cada_bloque(cliente):
+    """Sin esto un bloque dibujado es un rectángulo de color y no hay nada que
+    arrastrar. Y el atributo no puede ser la clase `bloque`, que ya existe."""
+    conn = db.connect()
+    h = db.habits(conn)[0]["id"]
+    pon_slot(conn, h, habits.hoy() + timedelta(days=1), "13:00")
+    conn.close()
+
+    html = cliente.get("/").text
+    assert f'data-bloque="{h}"' in html and "data-dia=" in html
+    assert 'class="ev bloque' not in html, (
+        "la clase `bloque` lleva un margen propio que descuadra la rejilla"
+    )
+    assert "data-fecha=" in html, "la columna dice a qué día lo estás llevando"
