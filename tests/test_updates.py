@@ -8,6 +8,8 @@ una que sí existe.
 """
 
 import json
+import pathlib
+import re
 
 import pytest
 from fastapi.testclient import TestClient
@@ -26,6 +28,23 @@ def cliente(tmp_path, monkeypatch):
     conn.commit()
     conn.close()
     yield TestClient(appmod.app)
+
+
+# --- El instalador --------------------------------------------------------------
+
+def test_ninguna_variable_pegada_a_un_caracter_de_varios_bytes():
+    """macOS trae bash 3.2, y se come el primer byte dentro del nombre.
+
+    Pasó de verdad y tumbó la primera instalación real: `$TAG…` se leyó como
+    una variable `TAG?` que no existe y, con `set -u`, la instalación murió
+    antes de bajar nada. Ninguna prueba iba a verlo, porque el contenedor donde
+    se corren tiene bash 5, que sí entiende UTF-8 al delimitar un nombre.
+
+    Las llaves lo zanjan. Esta prueba vigila que no vuelva a colarse ninguna.
+    """
+    texto = (pathlib.Path(__file__).parent.parent / "install.sh").read_text(encoding="utf-8")
+    pegadas = re.findall(r"\$[A-Za-z_][A-Za-z0-9_]*(?=[^\x00-\x7f])", texto)
+    assert not pegadas, f"escríbelas con llaves, ${{ASI}}: {pegadas}"
 
 
 # --- Comparar versiones -------------------------------------------------------

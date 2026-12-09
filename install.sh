@@ -145,7 +145,11 @@ TAG="$(curl -fsSL -H 'Accept: application/vnd.github+json' \
         | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)"
 if [ -n "$TAG" ]; then
   ORIGEN="refs/tags/$TAG"
-  echo "  Downloading CalSync $TAG…"
+  # Las llaves no son adorno: el `…` que sigue es un carácter de varios
+  # bytes, y el bash 3.2 que trae macOS se come el primero de esos bytes
+  # dentro del nombre de la variable. Queda buscando un `TAG?` que no
+  # existe y, con `set -u`, la instalación entera muere aquí.
+  echo "  Downloading CalSync ${TAG}…"
 else
   # Todavía no hay ninguna release publicada: se cae a la rama principal en vez
   # de dejar a alguien sin instalar por un paso que falta del otro lado.
