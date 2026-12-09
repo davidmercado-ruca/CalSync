@@ -176,7 +176,11 @@ mkdir -p "$TARGET" "$DATA" "$HOME/Library/LaunchAgents" || fallo "Could not crea
 rm -rf "$TARGET/calsync"
 cp -R "$RAIZ/calsync" "$TARGET/calsync" || fallo "Could not copy the code."
 cp -f "$RAIZ/requirements.txt" "$TARGET/" || fallo "Could not copy the code."
-printf '%s\n' "${TAG#v}" > "$TARGET/VERSION"
+# `[vV]` y no `v`: la etiqueta la escribe una persona en github.com y tarde o
+# temprano sale con mayúscula. Aquí no rompe nada, pero dejaría un número de
+# versión con una V dentro en el Info.plist de la app, donde macOS espera
+# cifras y puntos.
+printf '%s\n' "${TAG#[vV]}" > "$TARGET/VERSION"
 # En una actualización las credenciales YA están en su sitio y `$CREDS` apunta
 # justo ahí: `cp` sobre sí mismo falla, y fallaba además en el peor momento,
 # con el código ya reemplazado y el servicio todavía sin levantar.
@@ -227,8 +231,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST_END
   <key>CFBundleIdentifier</key><string>com.calsync.launcher</string>
   <key>CFBundleExecutable</key><string>CalSync</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>${TAG#v}</string>
-  <key>CFBundleVersion</key><string>${TAG#v}</string>$( [ -n "$ICONO" ] && printf '\n  <key>CFBundleIconFile</key><string>CalSync</string>' )
+  <key>CFBundleShortVersionString</key><string>${TAG#[vV]}</string>
+  <key>CFBundleVersion</key><string>${TAG#[vV]}</string>$( [ -n "$ICONO" ] && printf '\n  <key>CFBundleIconFile</key><string>CalSync</string>' )
   <!-- No aparece en el Dock: abre el navegador y se va en un suspiro, y un
        icono rebotando para eso es ruido. En Launchpad y Finder sí está. -->
   <key>LSUIElement</key><true/>
