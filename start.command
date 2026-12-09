@@ -59,7 +59,7 @@ fi
 
 if [ ! -f credentials.json ]; then
   echo "  ⚠  credentials.json is missing in this folder."
-  echo "     See STEP-1-Google-credentials.md"
+  echo "     See CalSync-docs/STEP-1-Google-credentials.md, beside this folder"
   echo
 fi
 

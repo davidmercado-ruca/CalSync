@@ -94,7 +94,7 @@ fi
 
 # --- Checks ------------------------------------------------------------------
 if [ ! -f credentials.json ]; then
-  echo "  ⚠  credentials.json is missing. See STEP-1-Google-credentials.md"
+  echo "  ⚠  credentials.json is missing. See CalSync-docs/STEP-1-Google-credentials.md"
   pause 1
 fi
 

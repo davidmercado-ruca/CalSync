@@ -20,7 +20,8 @@ This is the path for **whoever maintains CalSync** — the person with this
 repository on disk. Everybody else installs it with a single pasted line and
 never sees any of this; see *Giving it to someone else*.
 
-1. **Get Google credentials.** Follow `STEP-1-Google-credentials.md`. About ten
+1. **Get Google credentials.** Follow `STEP-1-Google-credentials.md`, in the `CalSync-docs` folder beside
+   this repository. About ten
    minutes; ends with a `credentials.json` file in this folder.
 
 2. **Double-click `autostart.command`.** CalSync installs itself as a background
