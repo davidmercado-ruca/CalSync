@@ -9,3 +9,4 @@ _to_delete/
 *.tgz
 *.tar.gz
 VERSION
+*.zip
