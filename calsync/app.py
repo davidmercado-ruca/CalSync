@@ -18,7 +18,7 @@ from fastapi import FastAPI, Form, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
-from . import config, db, engine, google_cal, habits
+from . import config, db, engine, google_cal, habits, updates
 
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 
@@ -41,6 +41,15 @@ def cycle_job(force_full: bool = False):
         _cycle_lock.release()
 
 
+def update_job():
+    """Mira si publicaste una versión nueva. No instala nada: solo se entera."""
+    conn = db.connect()
+    try:
+        return updates.revisar(conn, db)
+    finally:
+        conn.close()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     conn = db.connect()
@@ -61,9 +70,16 @@ async def lifespan(app: FastAPI):
         max_instances=1,
         coalesce=True,
     )
+    # Una vez al día basta: una versión nueva no es una urgencia, y preguntarle
+    # a GitHub cada tres minutos sería pedir que nos limiten el acceso.
+    scheduler.add_job(update_job, "interval", hours=24, id="versiones",
+                      max_instances=1, coalesce=True)
     scheduler.start()
     # Un primer ciclo poco después de arrancar, sin bloquear el arranque.
     threading.Timer(5.0, cycle_job).start()
+    # Y la primera mirada a las versiones más tarde todavía, para que el
+    # arranque no gaste nada en algo que no es el trabajo de la herramienta.
+    threading.Timer(25.0, update_job).start()
     try:
         yield
     finally:
@@ -175,6 +191,9 @@ def dashboard(request: Request, week: int = 0, meetings: Optional[int] = None):
                 "cal_frase": frase_calendarios(len(accounts_activas)),
                 "log": db.recent_log(conn, 60),
                 "credentials_ok": config.CREDENTIALS_FILE.exists(),
+                "version": updates.instalada(),
+                # None mientras no haya nada que contar, que es casi siempre.
+                "update": settings.get("update_available"),
                 "poll": config.POLL_MINUTES,
                 "dias": habits.DIAS_CORTOS,
                 "opciones_duracion": habits.opciones_duracion,
@@ -318,6 +337,52 @@ def _apagar_de_verdad():
     except OSError:
         pass
     os._exit(0)
+
+
+@app.post("/update")
+def actualizar(request: Request):
+    """Instala la versión publicada y vuelve a levantar el servicio.
+
+    No hay una segunda copia de la lógica de instalación: esto vuelve a correr
+    el mismo `install.sh` con el que CalSync se instaló. El instalador se
+    encuentra las credenciales ya en su sitio, entiende que esto es una
+    actualización y se salta lo que no hace falta repetir. Dos caminos
+    distintos para instalar y para actualizar habrían divergido, y el segundo
+    solo se prueba el día que hace falta.
+    """
+    conn = db.connect()
+    try:
+        db.log(conn, "actualizando",
+               f"updating from {updates.instalada()}", "warn")
+    finally:
+        conn.close()
+    threading.Timer(1.0, _actualizar_de_verdad).start()
+    return templates.TemplateResponse(
+        request=request, name="actualizando.html",
+        context={"registro": config.APP_DIR / "update.log"},
+    )
+
+
+def _actualizar_de_verdad():
+    """Lanza el instalador y lo deja suelto.
+
+    `start_new_session` no es un adorno: el instalador da de baja este mismo
+    servicio con `launchctl bootout`, y launchd se lleva por delante a todo
+    proceso que quede en la sesión del que dio de baja. Sin esa separación la
+    actualización se mataría a sí misma a mitad de camino, con el código ya
+    reemplazado y el servicio sin levantar.
+    """
+    config.APP_DIR.mkdir(parents=True, exist_ok=True)
+    registro = open(config.APP_DIR / "update.log", "ab")  # noqa: SIM115
+    try:
+        subprocess.Popen(  # noqa: S603
+            ["/bin/bash", "-c", f"curl -fsSL {updates.INSTALADOR} | bash"],
+            stdout=registro, stderr=registro, stdin=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except Exception as e:  # noqa: BLE001
+        registro.write(f"no se pudo lanzar el instalador: {e}\n".encode())
+        registro.close()
 
 
 @app.post("/settings/general")

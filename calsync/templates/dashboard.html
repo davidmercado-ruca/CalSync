@@ -366,15 +366,36 @@ table.pares tr:last-child td{border-bottom:0}
 .undo{display:flex;gap:10px;align-items:center;flex-wrap:wrap;background:var(--sucio-fondo);
   border:1px solid var(--sucio-borde);border-radius:9px;padding:10px 14px;font-size:13px}
 .undo .grow{flex:1 1 200px}
+/* El aviso de versión nueva. Vive arriba del todo y se queda hasta que
+   actualices: no es una alarma, pero tampoco algo que convenga perderse. */
+.franja-version{display:flex;gap:10px;align-items:center;flex-wrap:wrap;
+  background:var(--vivo-fondo);border:1px solid var(--vivo);border-radius:9px;
+  padding:10px 14px;font-size:13px;margin-bottom:16px}
+.franja-version .grow{flex:1 1 200px;color:var(--vivo)}
+.franja-version b{font-weight:650}
+.franja-version .notas{color:var(--vivo);text-decoration:underline;font-size:12.5px}
 </style>
 </head>
 <body>
 <div class="envoltura">
 
+  {% if update %}
+  <div class="franja-version">
+    <span class="grow"><b>CalSync {{ update.version }} is available.</b>
+      You are on {{ version }}.</span>
+    <a class="notas" href="{{ update.url }}" target="_blank" rel="noopener">What's new</a>
+    <form method="post" action="/update">
+      <button class="btn fuerte">Update now</button>
+    </form>
+  </div>
+  {% endif %}
+
   <div class="top">
     <div class="marca">
       <h1>CalSync</h1>
-      <p>Local calendar sync · checks every {{ poll }} min</p>
+      {# La versión a la vista: es lo primero que hay que preguntar cuando
+         alguien reporta algo raro, y así no hay que preguntarlo. #}
+      <p>Local calendar sync · checks every {{ poll }} min · v{{ version }}</p>
     </div>
     {# El mismo ajuste que en General, al alcance de la mano. Se queda también
        allí porque aquí no cabe la explicación de qué significa cada modo. #}
@@ -397,8 +418,11 @@ table.pares tr:last-child td{border-bottom:0}
   </div>
 
   {% if not credentials_ok %}
-  <p class="aviso-credenciales">credentials.json is missing from the CalSync folder.
-    Nothing can sync until it is there — see STEP-1-Google-credentials.md.</p>
+  {# El aviso ya no puede mandar a nadie a STEP-1: quien instala CalSync hoy
+     recibe el credentials.json hecho y nunca pasa por la consola de Google. #}
+  <p class="aviso-credenciales">credentials.json is missing. Nothing can sync
+    until it is there. Download the file your teammate sent you and run the
+    install line again — it picks the file up from your Downloads folder.</p>
   {% endif %}
 
   <div class="shell">

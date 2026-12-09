@@ -16,6 +16,10 @@ Everything runs on your own Mac. No server, no subscription, and **no AI tokens*
 
 ## Setup, once
 
+This is the path for **whoever maintains CalSync** — the person with this
+repository on disk. Everybody else installs it with a single pasted line and
+never sees any of this; see *Giving it to someone else*.
+
 1. **Get Google credentials.** Follow `STEP-1-Google-credentials.md`. About ten
    minutes; ends with a `credentials.json` file in this folder.
 
@@ -186,8 +190,11 @@ share.
 | `calsync/engine.py` | The busy-block engine: read → plan → apply |
 | `calsync/habits.py` | The protected-block engine: where each block fits |
 | `calsync/app.py` | The dashboard and the clock |
+| `calsync/updates.py` | Whether a newer version has been published. Never installs anything |
 | `calsync/purge.py` | Cleanup from the terminal, bypassing the app |
-| `tests/` | 136 tests that run without touching Google — engine, blocks and dashboard |
+| `install.sh` | What your teammates paste into Terminal. Installs *and* updates |
+| `assets/CalSync.icns` | The app icon. Regenerate only if the drawing changes |
+| `tests/` | 212 tests that run without touching Google — engine, blocks, dashboard and updates |
 
 Start reading at `engine.py`. It is written to be read in order: how a busy block
 is built, then how the decision is made, then how it is applied.
@@ -215,49 +222,74 @@ vermin -t=3.9 --eval-annotations --backport zoneinfo calsync/ tests/
 
 ## Giving it to someone else
 
-A teammate needs exactly two files, side by side in any folder of their choice:
+They paste **one line** into Terminal. That is the whole installation.
 
-1. `autostart.command` — from this repository
-2. `credentials.json` — the same one everybody uses, sent to them directly.
-   **It is not in this repository and must never be.** Send it over Slack or
-   1Password, not over email and not in a public link.
+```
+curl -fsSL https://raw.githubusercontent.com/davidmercado-ruca/CalSync/main/install.sh | bash
+```
 
-**Send it as a .zip.** Right-click `autostart.command` in Finder and choose
-Compress, then send the zip. A `.command` file downloaded straight from GitHub or
-pasted into a chat loses its executable permission, and double-clicking it then
-opens a text editor instead of running. Zipping on a Mac preserves it.
+Send them two things over Slack:
 
-**Warn them about the first double-click.** macOS quarantines anything that
-arrived from the internet, so the first attempt shows "cannot be opened because
-it is from an unidentified developer". The way through is right-click → Open →
-Open. It happens once, per person.
+1. **`credentials.json`** — the same one everybody uses. **It is not in this
+   repository and must never be.** Send it over Slack or 1Password, not over
+   email and not in a public link. They just download it; the installer finds it
+   in their Downloads folder on its own.
+2. **The line above.** Tell them to open Terminal (Cmd+Space, type *Terminal*),
+   paste it, and press Enter. It takes about a minute and opens the dashboard
+   when it is done.
 
-They double-click `autostart.command`. It notices there is no code next to it,
-downloads the newest published version from this repository, installs it, and
-sets it to start with their Mac. They never install Python by hand, never clone
-anything, and never need a GitHub account.
+Afterwards there is a **CalSync** icon in their Applications. That is how they
+open it from then on — they never need the Terminal again.
+
+### Why a pasted line and not a download
+
+Since macOS Sequoia, any executable that arrives from the internet without a
+paid developer signature gets a dialog saying Apple could not verify it is free
+of malware, with **Move to Trash** as the primary button. Zip, dmg, app and
+script all get the same treatment, and the Control-click → Open trick that used
+to get past it was removed.
+
+The quarantine flag is set by whatever *downloads* the file. Nothing `curl`
+fetches ever gets it. So the pasted line is not a stylistic preference: it is
+the only door left that does not cost $99 a year. The same reason explains the
+app — created on their own Mac, it carries no quarantine and opens with a
+double-click, the first time and every time.
 
 Their Google permissions and their database live on their own Mac, in their own
 `~/.calsync/`. Nobody — including you — ever holds anyone else's calendar token.
 
-### Shipping a fix to everyone
+### Publishing a version
 
-1. Change the code here and run the tests.
-2. Publish it (GitHub Desktop → **Commit**, then **Push origin**).
-3. Tell the team to double-click `autostart.command` and choose **1**.
+A push to `main` no longer reaches anybody. The installer downloads the latest
+**release**, so you decide what ships and when.
 
-That is the whole release process. Their copy pulls whatever is published at
-that moment; yours keeps using the code in this folder, so you can test before
-anyone else sees it.
+1. Commit and push as usual (GitHub Desktop).
+2. On github.com: **Releases → Draft a new release**. Tag it `v1.3.0`, give it a
+   title, and write a line or two about what changed — that text is what people
+   see when they click *What's new*.
+3. **Publish release.**
 
-Once more than a couple of people depend on it, change `BRANCH` at the top of
-`autostart.command` from `main` to a tag such as `v1.0`. Then a half-finished
-commit cannot reach anybody until you deliberately move the tag.
+Within a day every installed copy shows a bar at the top of its dashboard
+offering the update. One click stops the service, installs the new version and
+starts it again. You do not have to tell anyone.
 
-**The trade-off, stated plainly:** `autostart.command` runs code downloaded from
-this repository on your teammates' Macs. If this GitHub account is compromised,
-so are they. Turn on two-factor authentication and do not add collaborators you
-would not give calendar access to.
+**You never bump a version number by hand.** The installer writes the tag it
+downloaded into a `VERSION` file next to the code, and that file is what the
+dashboard reports. Your own copy has no such file — it runs from this folder —
+so it is never offered an update, which would otherwise replace what you are
+editing with something older.
+
+### The trade-off, stated plainly
+
+"Paste this into your Terminal" is also how a good share of the world's malware
+spreads. Your teammates deserve to know that, and so do you.
+
+What makes it acceptable here: the line arrives from a colleague on the company
+Slack, it points at a repository with your name on it that anyone can open and
+read in a browser before pasting anything, and it is the same mechanism that
+installs Homebrew, Ollama and Rust. What would make it unacceptable: this GitHub
+account being compromised. Turn on two-factor authentication and do not add
+collaborators you would not give calendar access to.
 
 ---
 

@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CalSync · updating</title>
+<style>
+/* Misma paleta que el dashboard, sin nada más. Esta página existe durante un
+   minuto al año: no merece una hoja de estilos compartida, y copiar seis
+   variables cuesta menos que inventar un sistema para no copiarlas. */
+:root{
+  --papel:#f7f7f5; --tarjeta:#ffffff; --tinta:#17171a; --tinta-2:#5c5c66;
+  --tinta-3:#8e8e99; --linea:#e4e4e0; --vivo:#0f7a52; --rojo:#b3261e;
+  --sis:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme:dark){:root{
+  --papel:#131316; --tarjeta:#1c1c20; --tinta:#f2f2f0; --tinta-2:#a8a8b2;
+  --tinta-3:#75757f; --linea:#2e2e34; --vivo:#54c79a; --rojo:#f2635a;
+  color-scheme:dark;
+}}
+*{box-sizing:border-box}
+body{background:var(--papel);color:var(--tinta);font-family:var(--sis);
+  font-size:14px;line-height:1.55;margin:0;min-height:100vh;
+  display:flex;align-items:center;justify-content:center;padding:24px}
+.caja{background:var(--tarjeta);border:1px solid var(--linea);border-radius:12px;
+  padding:30px 28px;max-width:430px;width:100%;
+  display:flex;flex-direction:column;gap:13px}
+h1{margin:0;font-size:19px;font-weight:650;letter-spacing:-.01em}
+p{margin:0;color:var(--tinta-2)}
+.paso{display:flex;align-items:center;gap:10px;color:var(--tinta-3);font-size:13px}
+.rueda{width:13px;height:13px;border-radius:50%;flex:none;
+  border:2px solid var(--linea);border-top-color:var(--vivo);
+  animation:gira .9s linear infinite}
+@keyframes gira{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.rueda{animation-duration:3s}}
+.ruta{font-family:var(--mono);font-size:12px;color:var(--tinta-3);
+  word-break:break-all}
+.malo h1{color:var(--rojo)}
+.malo .rueda{display:none}
+a{color:var(--vivo)}
+</style>
+</head>
+<body>
+<div class="caja" id="caja">
+  <h1 id="titulo">Updating CalSync</h1>
+  <p id="texto">Downloading the new version and restarting the service. This takes
+     about a minute. Leave this page open — it will come back on its own.</p>
+  <div class="paso"><span class="rueda"></span><span id="paso">Starting the installer…</span></div>
+</div>
+
+<script>
+// Dos esperas, no una. Primero el servicio tiene que CAERSE —ahí es donde el
+// instalador reemplaza el código—, y solo después volver. Esperar únicamente a
+// que responda daría por buena una actualización que ni siquiera arrancó,
+// porque el servicio viejo sigue contestando tan contento.
+(function () {
+  var paso = document.getElementById('paso');
+  var MAX_CAIDA = 120;   // segundos esperando a que se vaya
+  var MAX_VUELTA = 300;  // y a que vuelva: un pip install puede ir lento
+
+  function vivo() {
+    return fetch('/api/status', { cache: 'no-store' })
+      .then(function (r) { return r.ok; })
+      .catch(function () { return false; });
+  }
+
+  function falla(motivo) {
+    document.getElementById('caja').className = 'caja malo';
+    document.getElementById('titulo').textContent = 'The update did not finish';
+    document.getElementById('texto').textContent = motivo;
+    paso.parentNode.innerHTML =
+      '<span class="ruta">{{ registro }}</span>';
+  }
+
+  function espera(queremos, restan, siguiente, motivo) {
+    if (restan <= 0) { falla(motivo); return; }
+    vivo().then(function (esta) {
+      if (esta === queremos) { siguiente(); return; }
+      setTimeout(function () { espera(queremos, restan - 1, siguiente, motivo); }, 1000);
+    });
+  }
+
+  setTimeout(function () {
+    espera(false, MAX_CAIDA, function () {
+      paso.textContent = 'Installing…';
+      espera(true, MAX_VUELTA, function () {
+        paso.textContent = 'Done. Reloading…';
+        setTimeout(function () { location.href = '/'; }, 800);
+      }, 'CalSync stopped but did not come back up. The log says why:');
+    }, 'The installer never started. Check that you are online. The log is at:');
+  }, 2000);
+})();
+</script>
+</body>
+</html>
